@@ -4,6 +4,13 @@ import * as Y from 'yjs';
 
 const activeStates = ['connecting', 'starting', 'compiling', 'running', 'stopping'];
 const terminalStates = ['finished', 'failed', 'busy', 'error'];
+const MAX_SHARED_SQL_BYTES = 512 * 1024;
+
+type SqlResult = {
+  columns: string[];
+  rows: (string | null)[][];
+  numeric_columns?: number[][];
+};
 
 type ConsoleSnapshot = {
   state: string;
@@ -16,6 +23,7 @@ type ConsoleSnapshot = {
     input: string;
     status: 'idle' | 'success' | 'error';
     mismatch: { actual: string; expected: string } | null;
+    sqlResults?: SqlResult[];
   };
 };
 type ConsoleRun = {
@@ -31,7 +39,26 @@ type ConsoleRun = {
   cursors: Map<string, { telegramId: string; position: Uint8Array }>;
 };
 
-function snapshotFrom(value: unknown): ConsoleSnapshot | undefined {
+function sqlResultsFrom(value: unknown): SqlResult[] | undefined {
+  if (!Array.isArray(value) || Buffer.byteLength(JSON.stringify(value)) > MAX_SHARED_SQL_BYTES) return;
+  const results: SqlResult[] = [];
+  for (const table of value as Partial<SqlResult>[]) {
+    if (!table) return;
+    const { columns, rows, numeric_columns: numericColumns } = table;
+    if (!Array.isArray(columns) || !columns.length ||
+        !columns.every(column => typeof column === 'string') ||
+        !Array.isArray(rows) ||
+        !rows.every(row => Array.isArray(row) && row.length === columns.length &&
+          row.every(cell => cell === null || typeof cell === 'string'))) return;
+    if (numericColumns !== undefined && (!Array.isArray(numericColumns) || numericColumns.length !== rows.length ||
+        !numericColumns.every(indices => Array.isArray(indices) &&
+          indices.every(index => Number.isInteger(index) && index >= 0 && index < columns.length)))) return;
+    results.push({ columns, rows, ...(numericColumns ? { numeric_columns: numericColumns } : {}) });
+  }
+  return results;
+}
+
+function snapshotFrom(value: unknown, mode: ConsoleRun['mode']): ConsoleSnapshot | undefined {
   if (!value || typeof value !== 'object') return;
   const { state, chunks, message, exitCode, deadline, batch } = value as ConsoleSnapshot;
   if (![...activeStates, ...terminalStates].includes(state) || typeof message !== 'string' ||
@@ -56,6 +83,10 @@ function snapshotFrom(value: unknown): ConsoleSnapshot | undefined {
       output: batch.output.slice(-64_000), input: batch.input.slice(0, 16_000), status: batch.status,
       mismatch: mismatch ? { actual: mismatch.actual.slice(-32_000), expected: mismatch.expected.slice(-32_000) } : null,
     };
+    if (mode === 'batch' && state === 'finished' && batch.status !== 'error') {
+      const sqlResults = sqlResultsFrom(batch.sqlResults);
+      if (sqlResults?.length) result.batch.sqlResults = sqlResults;
+    }
   }
   return result;
 }
@@ -206,7 +237,7 @@ export class SharedConsole {
   update(client: Socket, id: unknown, value: unknown) {
     const run = this.run;
     if (!run?.timer || run.id !== id || run.owner !== client.id) return;
-    const snapshot = snapshotFrom(value);
+    const snapshot = snapshotFrom(value, run.mode);
     if (!snapshot) return;
     const starting = run.snapshot.state === 'connecting';
     run.snapshot = snapshot;

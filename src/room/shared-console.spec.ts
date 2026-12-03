@@ -34,6 +34,43 @@ describe('SharedConsole', () => {
     expect(console.start(guest, 'batch').ok).toBe(true);
   });
 
+  it('shares all SQL tables with room observers and participants who join after execution', () => {
+    const { id } = console.start(owner, 'batch');
+    const sqlResults = [
+      { columns: ['name', 'total'], rows: [['Анна', '2'], [null, '4']], numeric_columns: [[1], [1]] },
+      { columns: ['empty'], rows: [], numeric_columns: [] },
+    ];
+    const batch = { output: '', input: '', status: 'idle', mismatch: null, sqlResults };
+    const finished = { ...running, state: 'finished', batch };
+    console.update(guest, id, finished);
+    expect(console.read()?.snapshot.state).toBe('connecting');
+    console.update(owner, id, { ...running, batch });
+    expect(console.read()?.snapshot.batch?.sqlResults).toBeUndefined();
+    console.update(owner, id, finished);
+    expect(publish).toHaveBeenLastCalledWith('state', expect.objectContaining({ id, snapshot: finished }));
+    expect(console.read()?.snapshot.batch?.sqlResults).toEqual(sqlResults);
+    expect(console.start(guest, 'batch').ok).toBe(true);
+    expect(console.read()?.snapshot.batch).toBeUndefined();
+  });
+
+  it.each([
+    { sqlResults: [{ columns: ['a'], rows: [[false]] }] },
+    { sqlResults: [{ columns: ['a'], rows: [['a', 'b']] }] },
+    { sqlResults: [{ columns: ['a'], rows: [['1']], numeric_columns: [[1]] }] },
+    { sqlResults: [{ columns: ['a'], rows: [['я'.repeat(270_000)]] }] },
+  ])('drops invalid SQL data while preserving the terminal state and textual output: %#', ({ sqlResults }) => {
+    const { id } = console.start(owner, 'batch');
+    console.update(owner, id, {
+      ...running, state: 'finished',
+      batch: { output: 'Текстовый результат', input: '', status: 'idle', mismatch: null, sqlResults },
+    });
+    expect(console.read()?.snapshot).toMatchObject({
+      state: 'finished', batch: { output: 'Текстовый результат' },
+    });
+    expect(console.read()?.snapshot.batch?.sqlResults).toBeUndefined();
+    expect(console.start(guest, 'batch').ok).toBe(true);
+  });
+
   it('removes all console cursors from active viewers and the join snapshot', () => {
     const { id } = console.start(owner, 'console');
     console.update(owner, id, running);
