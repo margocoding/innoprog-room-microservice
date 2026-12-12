@@ -1,3 +1,5 @@
+import { AppService } from '../app.service';
+import { RoomController } from './room.controller';
 import {
   RoomGateway,
   SOCKET_PING_INTERVAL_MS,
@@ -70,6 +72,73 @@ describe('RoomGateway membership sync', () => {
   afterEach(() => {
     jest.clearAllTimers();
     jest.useRealTimers();
+  });
+
+  it('binds only the platform profile to a live, signed membership and revokes its avatar on disconnect', async () => {
+    const { gateway, roomService, roomEmit, sockets, to } = createGateway();
+    const client = createClient('s1');
+    sockets.set(client.id, client);
+    const auth = new AppService();
+    jest.spyOn(auth as any, 'getRoomTokenSecret').mockReturnValue('test-only');
+    const controller = new RoomController(roomService as any, auth, gateway);
+    const request = (userId = 'i1', roomId = 'room-1') => ({
+      headers: { authorization: 'Bearer test', 'x-room-token': auth.createRoomToken(roomId, userId) },
+    }) as any;
+    const body = { socketId: client.id, first_name: 'fake' };
+    const source = 'https://bot.innoprog.ru/image/client/123';
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(Response.json({
+      first_name: 'Иван', last_name: 'Иванов', avatar_url: source, phone: 'secret',
+    })).mockResolvedValueOnce(new Response('bytes', { headers: { 'content-type': 'image/png' } }));
+    try {
+      await gateway.handleJoinRoom({ telegramId: 'i1', roomId: 'room-1', username: 'Guest' }, client);
+      await expect(controller.updateProfile('room-1', request('i2'), body)).rejects.toMatchObject({ status: 403 });
+      await expect(controller.updateProfile('room-1', request('i1', 'other'), body)).rejects.toMatchObject({ status: 403 });
+      await expect(controller.updateProfile('room-1', request(), { socketId: 'other' })).rejects.toMatchObject({ status: 403 });
+      expect(fetchMock).not.toHaveBeenCalled();
+      await controller.updateProfile('room-1', request(), body);
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/platform\/ide\/room-profile$/),
+        expect.objectContaining({ headers: { authorization: 'Bearer test' }, redirect: 'error' }));
+      expect(to).toHaveBeenLastCalledWith('room-1');
+      await gateway.handleJoinRoom({ telegramId: 'i2', roomId: 'room-1' }, createClient('s2'));
+      const [first, guest] = memberUpdates(roomEmit).at(-1).members;
+      expect(guest.profile).toBeUndefined();
+      expect(first).toMatchObject({ telegramId: 'i1', username: 'Guest', profile: {
+        first_name: 'Иван', last_name: 'Иванов', avatar_url: expect.stringMatching(/^\/api\/room\/room-1\/profile\/avatar\//),
+      } });
+      expect(JSON.stringify(roomEmit.mock.calls)).not.toMatch(/secret|fake|image\/client|Bearer/);
+      expect(roomService.upsertRoomMember).toHaveBeenCalledTimes(2);
+      const key = first.profile.avatar_url.split('/').at(-1);
+      await expect(controller.profileAvatar('other', key)).rejects.toMatchObject({ status: 404 });
+      await expect(controller.profileAvatar('room-1', key)).resolves.toBeDefined();
+      expect(fetchMock).toHaveBeenLastCalledWith(source, { redirect: 'error', signal: expect.anything() });
+      await gateway.handleDisconnect(client);
+      expect(memberUpdates(roomEmit).at(-1).members[0].profile).toBeUndefined();
+      await expect(controller.profileAvatar('room-1', key)).rejects.toMatchObject({ status: 404 });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('discards late profile results after logout or socket replacement', async () => {
+    const { gateway, sockets, roomEmit } = createGateway();
+    const client = createClient('s1');
+    sockets.set(client.id, client);
+    const join = { telegramId: 'i1', roomId: 'room-1' };
+    await gateway.handleJoinRoom(join, client);
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () =>
+      Response.json({ first_name: 'Иван', last_name: 'Иванов', avatar_url: null }));
+    try {
+      const update = () => gateway.updateProfile('room-1', client.id, 'i1', 'Bearer test', false);
+      const pending = update();
+      await gateway.updateProfile('room-1', client.id, 'i1', undefined, true);
+      expect(await pending).toBe(false);
+      expect(await update()).toBe(true);
+      await gateway.handleJoinRoom(join, createClient('s2'));
+      expect(memberUpdates(roomEmit).at(-1).members[0].profile).toBeUndefined();
+      expect(await update()).toBe(false);
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 
   it('keeps the mobile heartbeat window above the ping interval', () => {

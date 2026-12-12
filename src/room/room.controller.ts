@@ -15,6 +15,7 @@ import {
   Req,
   Res,
   ServiceUnavailableException,
+  StreamableFile,
   UseGuards,
   UsePipes,
   ValidationPipe,
@@ -30,6 +31,8 @@ import { CreateRoomDto } from './dto/create-room-dto';
 import { EditRoomDto } from './dto/edit-room-dto';
 import { GetRoomsDto } from './dto/get-rooms-dto';
 import { RoomRdo } from './rdo/room-rdo';
+import { RoomGateway } from './room.gateway';
+import { fetchRoomAvatar } from './room-profile';
 import { RoomService } from './room.service';
 import { AuthRoomGuard } from './auth-room.guard';
 import { AuthRoomCreateGuard } from './auth-room-create.guard';
@@ -47,7 +50,31 @@ export class RoomController {
   constructor(
     private readonly roomService: RoomService,
     private readonly appService: AppService,
+    private readonly gateway: RoomGateway,
   ) { }
+
+  @Header('Cache-Control', 'private, no-store')
+  @Post('/:id/profile')
+  async updateProfile(@Param('id') id: string, @Req() request: Request, @Body() body: { socketId?: unknown; clear?: boolean }) {
+    const raw = request.headers['x-room-token'];
+    const claims = typeof raw === 'string' && raw.length <= 4096
+      ? this.appService.verifyRoomToken(raw, id) : undefined;
+    if (!claims || typeof body?.socketId !== 'string' || body.socketId.length > 128 ||
+        !await this.gateway.updateProfile(id, body.socketId, claims.userId, request.headers.authorization, body.clear === true)) {
+      throw new ForbiddenException('Profile unavailable');
+    }
+    return { ok: true };
+  }
+
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @Get('/:id/profile/avatar/:key')
+  async profileAvatar(@Param('id') id: string, @Param('key') key: string) {
+    const source = this.gateway.avatarSource(id, key);
+    const image = source && await fetchRoomAvatar(source);
+    if (!image || this.gateway.avatarSource(id, key) !== source) throw new NotFoundException();
+    return new StreamableFile(image.bytes, { type: image.type });
+  }
 
   private async lessonOwner(id: string, request: Request) {
     const token = request.headers['x-room-token'];

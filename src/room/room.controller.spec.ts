@@ -1,3 +1,4 @@
+import { RoomGateway } from './room.gateway';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AppService } from 'src/app.service';
 import { RoomService } from './room.service';
@@ -45,6 +46,7 @@ describe('RoomController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [RoomController],
       providers: [
+        { provide: RoomGateway, useValue: {} },
         {
           provide: RoomService,
           useValue: roomService,
@@ -76,7 +78,7 @@ describe('RoomController', () => {
     try {
       const realService = new AppService();
       jest.spyOn(realService, 'admitGuestToken').mockResolvedValue(true);
-      const actualController = new RoomController(roomService as any, realService);
+      const actualController = new RoomController(roomService as any, realService, {} as RoomGateway);
       const session = await actualController.createAnonymousRoomToken(
         'room-1', { telegramId: 'i123456' }, { headers: {} } as any, response as any,
       );

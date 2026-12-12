@@ -1,3 +1,4 @@
+import { RoomProfile, resolveRoomProfile } from './room-profile';
 import { SharedConsole } from './shared-console';
 import { insertLessonTemplate, type LessonTask } from './lesson-task';
 import {
@@ -132,6 +133,8 @@ interface CodeSyncUpdatePayload extends CodeEditPayload {
 }
 
 interface SocketMembership {
+  profile?: RoomProfile;
+  profileRequest?: symbol;
   roomId: string;
   telegramId: string;
 }
@@ -289,6 +292,7 @@ export class RoomGateway
       online: member.online,
       userColor: member.userColor,
       lastActivity: member.lastActivity,
+      profile: this.socketMemberships.get(member.clientId)?.get(room.id)?.profile?.display,
     }));
   }
 
@@ -429,6 +433,33 @@ export class RoomGateway
       (item) => item.telegramId === telegramId,
     );
     return Boolean(member?.online && member.clientId === client.id);
+  }
+
+  async updateProfile(roomId: string, socketId: string, userId: string, authorization: string | undefined, clear: boolean) {
+    const socket = this.getSocketById(socketId);
+    const membership = this.socketMemberships.get(socketId)?.get(roomId);
+    if (!socket || !membership || !this.isCurrentSocketMember(socket, roomId, userId)) return false;
+
+    // Never let a slow lookup restore a profile after logout, rejoin or replacement.
+    const request = Symbol();
+    membership.profileRequest = request;
+    const profile = clear ? undefined : await resolveRoomProfile(roomId, authorization);
+    const room = this.activeRooms.find(item => item.id === roomId);
+    if (!room || this.socketMemberships.get(socketId)?.get(roomId) !== membership ||
+        membership.profileRequest !== request || !this.isCurrentSocketMember(socket, roomId, userId)) return false;
+    membership.profile = profile;
+    this.emitMembersUpdated(room, 'profile-update', userId);
+    return clear || !!profile;
+  }
+
+  avatarSource(roomId: string, key: string) {
+    const room = this.activeRooms.find(item => item.id === roomId);
+    for (const member of room?.members ?? []) {
+      if (!member.online) continue;
+      const membership = this.socketMemberships.get(member.clientId)?.get(roomId);
+      const avatar = membership?.profile?.avatar;
+      if (avatar && avatar.key === key) return avatar.source;
+    }
   }
 
   private async disconnectReplacedSocket(
