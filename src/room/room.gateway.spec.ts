@@ -119,6 +119,41 @@ describe('RoomGateway membership sync', () => {
     }
   });
 
+  it('deduplicates unchanged profile broadcasts briefly but rotates avatars on account change', async () => {
+    const { gateway, sockets, roomEmit } = createGateway();
+    const client = createClient('s1');
+    sockets.set(client.id, client);
+    await gateway.handleJoinRoom({ telegramId: 'i1', roomId: 'room-1' }, client);
+    let account = 123;
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () =>
+      Response.json({ first_name: 'Иван', last_name: 'Иванов', avatar_url: 'https://bot.innoprog.ru/image/client/' + account }));
+    const update = (clear = false) => gateway.updateProfile('room-1', client.id, 'i1', 'Bearer test', clear);
+    const key = () => memberUpdates(roomEmit).at(-1).members[0].profile.avatar_url.split('/').at(-1);
+    try {
+      await update(true);
+      expect(memberUpdates(roomEmit)).toHaveLength(1);
+      await update();
+      const original = key();
+      await update();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(memberUpdates(roomEmit)).toHaveLength(2);
+      expect(key()).toEqual(original);
+      account = 456;
+      await update();
+      expect(gateway.avatarSource('room-1', original)).toBeUndefined();
+      const changed = key();
+      expect(gateway.avatarSource('room-1', changed)).toBe('https://bot.innoprog.ru/image/client/456');
+      jest.setSystemTime(Date.now() + 60_001);
+      await update();
+      expect(key()).not.toEqual(changed);
+      await update(true);
+      await update(true);
+      expect(memberUpdates(roomEmit)).toHaveLength(5);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it('discards late profile results after logout or socket replacement', async () => {
     const { gateway, sockets, roomEmit } = createGateway();
     const client = createClient('s1');

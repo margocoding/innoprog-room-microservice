@@ -6,7 +6,16 @@ export interface RoomProfile {
     last_name: string;
     avatar_url: string | null;
   };
-  avatar?: { key: string; source: string };
+  avatar?: { key: string; source: string; refreshAt: number };
+}
+
+// Revalidate credentials on every request. Keep the existing avatar URL briefly
+// when the platform confirms the same visible profile for this membership.
+export function sameRoomProfile(current?: RoomProfile, next?: RoomProfile): boolean {
+  return current?.display.first_name === next?.display.first_name &&
+    current?.display.last_name === next?.display.last_name &&
+    current?.avatar?.source === next?.avatar?.source &&
+    (!current?.avatar || current.avatar.refreshAt > Date.now());
 }
 
 function allowedAvatar(value: unknown): value is string {
@@ -28,7 +37,7 @@ export async function resolveRoomProfile(roomId: string, authorization?: string)
     if (!response.ok) return;
     const { first_name, last_name, avatar_url } = await response.json();
     if (typeof first_name !== 'string' || typeof last_name !== 'string') return;
-    const avatar = allowedAvatar(avatar_url) ? { key: randomUUID(), source: avatar_url } : undefined;
+    const avatar = allowedAvatar(avatar_url) ? { key: randomUUID(), source: avatar_url, refreshAt: Date.now() + 60_000 } : undefined;
     return {
       avatar,
       display: {

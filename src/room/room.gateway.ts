@@ -1,4 +1,4 @@
-import { RoomProfile, resolveRoomProfile } from './room-profile';
+import { RoomProfile, resolveRoomProfile, sameRoomProfile } from './room-profile';
 import { SharedConsole } from './shared-console';
 import { insertLessonTemplate, type LessonTask } from './lesson-task';
 import {
@@ -447,8 +447,10 @@ export class RoomGateway
     const room = this.activeRooms.find(item => item.id === roomId);
     if (!room || this.socketMemberships.get(socketId)?.get(roomId) !== membership ||
         membership.profileRequest !== request || !this.isCurrentSocketMember(socket, roomId, userId)) return false;
-    membership.profile = profile;
-    this.emitMembersUpdated(room, 'profile-update', userId);
+    if (!sameRoomProfile(membership.profile, profile)) {
+      membership.profile = profile;
+      this.emitMembersUpdated(room, 'profile-update', userId);
+    }
     return clear || !!profile;
   }
 
