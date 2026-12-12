@@ -20,6 +20,12 @@ describe('Room profile avatar', () => {
     expect(await resolveRoomProfile('a', 'Bearer test')).toBeUndefined();
   });
 
+  it.each([null, '   ', { title: 'Untrusted' }, 'a'.repeat(101)])('omits invalid positions', async position => {
+    const names = { first_name: 'Иван', last_name: 'Иванов', avatar_url: null };
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(Response.json({ ...names, position }));
+    expect((await resolveRoomProfile('a', 'Bearer test'))?.display).toStrictEqual(names);
+  });
+
   it('rejects unknown origins and paths before fetching', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected'));
     for (const url of [teacher + '?test', teacher + '/other.jpg', 'https://bot.innoprog.ru/image/client/name',

@@ -5,6 +5,7 @@ export interface RoomProfile {
     first_name: string;
     last_name: string;
     avatar_url: string | null;
+    position?: string;
   };
   avatar?: { key: string; source: string; refreshAt: number };
 }
@@ -14,6 +15,7 @@ export interface RoomProfile {
 export function sameRoomProfile(current?: RoomProfile, next?: RoomProfile): boolean {
   return current?.display.first_name === next?.display.first_name &&
     current?.display.last_name === next?.display.last_name &&
+    current?.display.position === next?.display.position &&
     current?.avatar?.source === next?.avatar?.source &&
     (!current?.avatar || current.avatar.refreshAt > Date.now());
 }
@@ -35,7 +37,9 @@ export async function resolveRoomProfile(roomId: string, authorization?: string)
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) return;
-    const { first_name, last_name, avatar_url } = await response.json();
+    const { first_name, last_name, avatar_url, position } = await response.json();
+    // Only the authenticated platform endpoint supplies a teacher's public title.
+    const title = typeof position === 'string' ? position.trim() : '';
     if (typeof first_name !== 'string' || typeof last_name !== 'string') return;
     const avatar = allowedAvatar(avatar_url) ? { key: randomUUID(), source: avatar_url, refreshAt: Date.now() + 60_000 } : undefined;
     return {
@@ -43,6 +47,7 @@ export async function resolveRoomProfile(roomId: string, authorization?: string)
       display: {
         first_name: first_name.trim().slice(0, 120),
         last_name: last_name.trim().slice(0, 120),
+        ...(title && [...title].length <= 100 ? { position: title } : {}),
         avatar_url: avatar ? `/api/room/${encodeURIComponent(roomId)}/profile/avatar/${avatar.key}` : null,
       },
     };

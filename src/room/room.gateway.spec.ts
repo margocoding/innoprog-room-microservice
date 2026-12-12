@@ -84,7 +84,7 @@ describe('RoomGateway membership sync', () => {
     const request = (userId = 'i1', roomId = 'room-1') => ({
       headers: { authorization: 'Bearer test', 'x-room-token': auth.createRoomToken(roomId, userId) },
     }) as any;
-    const body = { socketId: client.id, first_name: 'fake' };
+    const body = { socketId: client.id, first_name: 'fake', position: 'fake title' };
     const source = 'https://bot.innoprog.ru/image/client/123';
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(Response.json({
       first_name: 'Иван', last_name: 'Иванов', avatar_url: source, phone: 'secret',
@@ -102,6 +102,7 @@ describe('RoomGateway membership sync', () => {
       await gateway.handleJoinRoom({ telegramId: 'i2', roomId: 'room-1' }, createClient('s2'));
       const [first, guest] = memberUpdates(roomEmit).at(-1).members;
       expect(guest.profile).toBeUndefined();
+      expect(first.profile).not.toHaveProperty('position');
       expect(first).toMatchObject({ telegramId: 'i1', username: 'Guest', profile: {
         first_name: 'Иван', last_name: 'Иванов', avatar_url: expect.stringMatching(/^\/api\/room\/room-1\/profile\/avatar\//),
       } });
@@ -114,6 +115,26 @@ describe('RoomGateway membership sync', () => {
       await gateway.handleDisconnect(client);
       expect(memberUpdates(roomEmit).at(-1).members[0].profile).toBeUndefined();
       await expect(controller.profileAvatar('room-1', key)).rejects.toMatchObject({ status: 404 });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('updates and removes the server-provided teacher position even when the name and avatar are unchanged', async () => {
+    const { gateway, sockets, roomEmit } = createGateway();
+    const client = createClient('s1');
+    sockets.set(client.id, client);
+    await gateway.handleJoinRoom({ telegramId: 'i1', roomId: 'room-1' }, client);
+    const names = { first_name: 'Иван', last_name: 'Иванов', avatar_url: null };
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce(Response.json({ ...names, position: '  Разработчик  ' }))
+      .mockResolvedValueOnce(Response.json({ ...names, position: 'Методист' }))
+      .mockResolvedValueOnce(Response.json(names));
+    try {
+      for (const profile of [{ ...names, position: 'Разработчик' }, { ...names, position: 'Методист' }, names]) {
+        await gateway.updateProfile('room-1', client.id, 'i1', 'Bearer test', false);
+        expect(memberUpdates(roomEmit).at(-1).members[0].profile).toStrictEqual(profile);
+      }
     } finally {
       fetchMock.mockRestore();
     }
