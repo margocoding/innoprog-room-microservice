@@ -211,7 +211,7 @@ describe('RoomGateway membership sync', () => {
       const guest = createClient('visitor');
       const info = { roomId: a.roomId, telegramId: 'i48321' };
       await gateway.handleJoinRoom(info, guest);
-      expect(gateway.boardAccess(guest, info)).toMatchObject({ name: 'i48321', creator: false });
+      expect(gateway.boardAccess(guest, info)).toMatchObject({ name: 'Смелый тигр', creator: false, mascot: { animal: 'tiger' } });
       await gateway.handleEditMember(guest, { ...info, changeTelegramId: info.telegramId, username: 'Имя' });
       expect(gateway.boardAccess(guest, info).name).toBe('Имя');
       const first = gateway.boardAccess(teacher, a);

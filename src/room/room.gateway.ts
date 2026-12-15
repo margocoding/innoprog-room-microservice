@@ -1,3 +1,4 @@
+import { guestMascot } from './guest-mascot';
 import { RoomProfile, resolveRoomProfile, sameRoomProfile } from './room-profile';
 import { SharedConsole } from './shared-console';
 import { insertLessonTemplate, type LessonTask } from './lesson-task';
@@ -39,6 +40,7 @@ interface EditMember extends JoinPayload {
 }
 
 interface Member {
+  mascot?: ReturnType<typeof guestMascot>;
   clientId: string;
   clientInstanceId?: string;
   telegramId: string;
@@ -290,6 +292,7 @@ export class RoomGateway
     return room.members.map((member) => ({
       telegramId: member.telegramId,
       username: member.username,
+      mascot: this.socketMemberships.get(member.clientId)?.get(room.id)?.profile ? undefined : member.mascot,
       online: member.online,
       userColor: member.userColor,
       lastActivity: member.lastActivity,
@@ -557,6 +560,7 @@ export class RoomGateway
           telegramId: m.telegramId,
           ...m.lastSelection,
           userColor: m.userColor,
+          username: m.username || m.mascot?.name,
         }));
 
       this.server.to(room.id).emit('selection-state', {
@@ -628,8 +632,8 @@ export class RoomGateway
     const member = room.members.find(item => item.clientId === client.id);
     const profile = this.socketMemberships.get(client.id)?.get(room.id)?.profile;
     const profileName = [profile?.display.first_name, profile?.display.last_name].filter(Boolean).join(' ');
-    const name = profileName || member?.username?.trim() ||
-      (/^i\d+$/.test(data.telegramId) ? data.telegramId : '') ||
+    const mascot = profile ? undefined : member?.mascot;
+    const name = profileName || member?.username?.trim() || mascot?.name ||
       (room.teacher === data.telegramId ? 'Преподаватель' : 'Ученик');
     const id = 'ide_' + createHash('sha256').update(room.id).digest('hex');
     const expires = Date.now() + 180_000;
@@ -643,11 +647,12 @@ export class RoomGateway
     const visitor = createHmac('sha256', secret)
       .update(JSON.stringify(['visitor', id, data.telegramId])).digest('hex');
     const avatar = profile?.display.avatar_url || undefined;
-    const fields = [id, name, expires, owner, created, creator, visitor];
+    const fields: unknown[] = [id, name, expires, owner, created, creator, visitor];
     if (avatar) fields.push(avatar);
+    if (mascot) fields.push(mascot.animal, mascot.color, mascot.name);
     const signature = createHmac('sha256', secret)
       .update(JSON.stringify(fields)).digest('hex');
-    return { id, name, expires, owner, created, creator, visitor, avatar, signature };
+    return { id, name, expires, owner, created, creator, visitor, avatar, mascot, signature };
   }
 
   @SubscribeMessage('room-console')
@@ -944,6 +949,7 @@ export class RoomGateway
       return false;
     });
 
+    const mascot = guestMascot(room, telegramId);
     const existingMember = activeRoom.members.find(
       (member) => member.telegramId === telegramId,
     );
@@ -962,8 +968,9 @@ export class RoomGateway
         clientInstanceId,
         telegramId,
         username: effectiveUsername,
+        mascot,
         online: true,
-        userColor: this.generateUserColor(telegramId),
+        userColor: mascot?.color || this.generateUserColor(telegramId),
         lastActivity: new Date(),
       });
     }
@@ -1000,7 +1007,7 @@ export class RoomGateway
         telegramId: m.telegramId,
         position: m.lastCursorPosition,
         userColor: m.userColor,
-        username: m.username,
+        username: m.username || m.mascot?.name,
       }));
 
     const currentSelections = activeRoom.members
@@ -1009,7 +1016,7 @@ export class RoomGateway
         telegramId: m.telegramId,
         ...m.lastSelection,
         userColor: m.userColor,
-        username: m.username,
+        username: m.username || m.mascot?.name,
       }));
 
     client.emit('joined', {
@@ -1019,7 +1026,7 @@ export class RoomGateway
       currentCursors,
       currentSelections,
       userColor:
-        existingMember?.userColor || this.generateUserColor(telegramId),
+        currentMember?.userColor || this.generateUserColor(telegramId),
       isTeacher: room.teacher === telegramId,
       roomPermissions: {
         studentCursorEnabled: activeRoom?.studentCursorEnabled,
@@ -1163,7 +1170,7 @@ export class RoomGateway
           client.broadcast.to(activeRoom.id).emit('code-edit-action', {
             telegramId: data.telegramId,
             userColor: member?.userColor,
-            username: member?.username,
+            username: member?.username || member?.mascot?.name,
             update: integratedUpdate,
             lessonRevision: data.lessonRevision ?? 0,
           });
@@ -1343,7 +1350,7 @@ export class RoomGateway
     const cursorData = {
       ...data,
       userColor: member?.userColor,
-      username: member?.username,
+      username: member?.username || member?.mascot?.name,
     };
 
     client.broadcast.to(activeRoom.id).emit('cursor-action', cursorData);
@@ -1460,7 +1467,7 @@ export class RoomGateway
         telegramId: m.telegramId,
         ...m.lastSelection,
         userColor: m.userColor,
-        username: m.username,
+        username: m.username || m.mascot?.name,
       }));
 
     client.broadcast.to(activeRoom.id).emit('selection-state', {
@@ -1535,7 +1542,7 @@ export class RoomGateway
     client.broadcast.to(activeRoom.id).emit('code-edit-action', {
       telegramId: data.telegramId,
       userColor: member?.userColor,
-      username: member?.username,
+      username: member?.username || member?.mascot?.name,
       update: integratedUpdate,
       lessonRevision: data.lessonRevision ?? 0,
     });

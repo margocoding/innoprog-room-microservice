@@ -1,3 +1,4 @@
+import { guestMascot } from './guest-mascot';
 import { createHmac } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { LessonTask, readLessonTask } from './lesson-task';
@@ -319,7 +320,7 @@ export class RoomService {
         const usernames = new Map(roomMembers.map(member => [member.telegramId, member.username]));
         return fillDto(RoomRdo, {
           ...room,
-          students: room.students.map(id => usernames.get(id) || id),
+          students: room.students.map(id => usernames.get(id) || guestMascot(room, id)?.name || id),
         });
       }),
       total,
