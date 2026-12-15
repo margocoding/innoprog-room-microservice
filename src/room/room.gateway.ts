@@ -636,9 +636,12 @@ export class RoomGateway
     const claims = client.data?.roomAuth;
     const creator = owner === data.telegramId && claims?.roomId === room.id &&
       claims.userId === owner && claims.exp * 1000 > Date.now();
+    // Distinguish namesakes without exposing the room client ID to Board.
+    const visitor = createHmac('sha256', secret)
+      .update(JSON.stringify(['visitor', id, data.telegramId])).digest('hex');
     const signature = createHmac('sha256', secret)
-      .update(JSON.stringify([id, name, expires, owner, created, creator])).digest('hex');
-    return { id, name, expires, owner, created, creator, signature };
+      .update(JSON.stringify([id, name, expires, owner, created, creator, visitor])).digest('hex');
+    return { id, name, expires, owner, created, creator, visitor, signature };
   }
 
   @SubscribeMessage('room-console')

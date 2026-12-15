@@ -212,6 +212,9 @@ describe('RoomGateway membership sync', () => {
       expect(first).toMatchObject({ owner: '101', creator: true, created: 1700000000000 });
       expect(first.id).toMatch(/^ide_[a-f0-9]{64}$/);
       expect(gateway.boardAccess(student, b)).toMatchObject({ id: first.id, name: b.username, creator: false });
+      expect(first.visitor).toMatch(/^[a-f0-9]{64}$/);
+      expect(gateway.boardAccess(teacher, a).visitor).toEqual(first.visitor);
+      expect(gateway.boardAccess(student, b).visitor).not.toEqual(first.visitor);
       expect(gateway.boardAccess(student, a)).toEqual({ ok: false });
       expect(gateway.boardAccess(student, { ...b, roomId: 'other' })).toEqual({ ok: false });
       gateway.activeRooms[0].completed = true;
