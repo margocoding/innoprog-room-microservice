@@ -197,6 +197,31 @@ describe('RoomGateway membership sync', () => {
     }
   });
 
+  it('issues a common board only to current members of an active room', async () => {
+    const { gateway } = createGateway(createRoom({ teacher: '101', createdAt: new Date(1700000000000) }));
+    const teacher = createClient('teacher'), student = createClient('student');
+    const a = { roomId: 'room-1', telegramId: '101', username: 'Ирина' };
+    const b = { roomId: 'room-1', telegramId: 'student-1', username: 'Павел' };
+    const previous = process.env.IDE_BOARD_SECRET;
+    try {
+      process.env.IDE_BOARD_SECRET = 'x'.repeat(32);
+      await gateway.handleJoinRoom(a, teacher);
+      await gateway.handleJoinRoom(b, student);
+      teacher.data = { roomAuth: { roomId: a.roomId, userId: '101', exp: Date.now()/1000 + 60 } };
+      const first = gateway.boardAccess(teacher, a);
+      expect(first).toMatchObject({ owner: '101', creator: true, created: 1700000000000 });
+      expect(first.id).toMatch(/^ide_[a-f0-9]{64}$/);
+      expect(gateway.boardAccess(student, b)).toMatchObject({ id: first.id, name: b.username, creator: false });
+      expect(gateway.boardAccess(student, a)).toEqual({ ok: false });
+      expect(gateway.boardAccess(student, { ...b, roomId: 'other' })).toEqual({ ok: false });
+      gateway.activeRooms[0].completed = true;
+      expect(gateway.boardAccess(teacher, a)).toEqual({ ok: false });
+    } finally {
+      if (previous === undefined) delete process.env.IDE_BOARD_SECRET;
+      else process.env.IDE_BOARD_SECRET = previous;
+    }
+  });
+
   it('keeps the mobile heartbeat window above the ping interval', () => {
     expect(SOCKET_PING_INTERVAL_MS).toBeGreaterThanOrEqual(25_000);
     expect(SOCKET_PING_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000);

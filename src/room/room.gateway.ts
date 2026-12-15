@@ -19,7 +19,7 @@ import * as Y from 'yjs';
 import { BeforeApplicationShutdown, Logger, UseGuards } from '@nestjs/common';
 import { AuthRoomGuard } from './auth-room.guard';
 import { Language } from '@prisma/client';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { socketMetrics } from '../socket-metrics';
 import { RoomResourceBudget, MAX_UPDATE_BYTES, MAX_SNAPSHOT_BYTES } from './room-resource-budget';
 
@@ -59,6 +59,7 @@ interface Member {
 
 interface Room {
   id: string;
+  createdAt?: Date;
   members: Member[];
   teacher: string;
   studentCursorEnabled: boolean;
@@ -617,6 +618,29 @@ export class RoomGateway
     return !this.switchingLessons.has(roomId) && (revision ?? 0) === current;
   }
 
+  @SubscribeMessage('room-board')
+  boardAccess(@ConnectedSocket() client: Socket, @MessageBody() data: JoinPayload) {
+    const secret = process.env.IDE_BOARD_SECRET;
+    const room = this.activeRooms.find(item => item.id === data.roomId);
+    if (!secret || secret.length < 32 || !room || room.completed ||
+        !this.isCurrentSocketMember(client, room.id, data.telegramId)) return { ok: false };
+
+    const member = room.members.find(item => item.clientId === client.id);
+    const name = member?.username?.trim() ||
+      (room.teacher === data.telegramId ? 'Преподаватель' : 'Ученик');
+    const id = 'ide_' + createHash('sha256').update(room.id).digest('hex');
+    const expires = Date.now() + 180_000;
+    const owner = room.teacher;
+    const created = room.createdAt?.getTime();
+    if (!created || !/^-?\d+$/.test(owner)) return { ok: false };
+    const claims = client.data?.roomAuth;
+    const creator = owner === data.telegramId && claims?.roomId === room.id &&
+      claims.userId === owner && claims.exp * 1000 > Date.now();
+    const signature = createHmac('sha256', secret)
+      .update(JSON.stringify([id, name, expires, owner, created, creator])).digest('hex');
+    return { id, name, expires, owner, created, creator, signature };
+  }
+
   @SubscribeMessage('room-console')
   async handleSharedConsole(
     @ConnectedSocket() client: Socket,
@@ -849,6 +873,7 @@ export class RoomGateway
     if (!activeRoom) {
       activeRoom = {
         id: room.id,
+        createdAt: room.createdAt,
         language: room.language,
         lessonRevision: room.lessonRevision,
         lessonKey: room.lessonKey,
@@ -979,6 +1004,7 @@ export class RoomGateway
       }));
 
     client.emit('joined', {
+      ...((process.env.IDE_BOARD_SECRET?.length ?? 0) >= 32 ? { boardEnabled: true } : {}),
       telegramId,
       username: effectiveUsername,
       currentCursors,
