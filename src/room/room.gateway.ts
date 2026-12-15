@@ -626,7 +626,10 @@ export class RoomGateway
         !this.isCurrentSocketMember(client, room.id, data.telegramId)) return { ok: false };
 
     const member = room.members.find(item => item.clientId === client.id);
-    const name = member?.username?.trim() ||
+    const profile = this.socketMemberships.get(client.id)?.get(room.id)?.profile;
+    const profileName = [profile?.display.first_name, profile?.display.last_name].filter(Boolean).join(' ');
+    const name = profileName || member?.username?.trim() ||
+      (/^i\d+$/.test(data.telegramId) ? data.telegramId : '') ||
       (room.teacher === data.telegramId ? 'Преподаватель' : 'Ученик');
     const id = 'ide_' + createHash('sha256').update(room.id).digest('hex');
     const expires = Date.now() + 180_000;
@@ -639,9 +642,12 @@ export class RoomGateway
     // Distinguish namesakes without exposing the room client ID to Board.
     const visitor = createHmac('sha256', secret)
       .update(JSON.stringify(['visitor', id, data.telegramId])).digest('hex');
+    const avatar = profile?.display.avatar_url || undefined;
+    const fields = [id, name, expires, owner, created, creator, visitor];
+    if (avatar) fields.push(avatar);
     const signature = createHmac('sha256', secret)
-      .update(JSON.stringify([id, name, expires, owner, created, creator, visitor])).digest('hex');
-    return { id, name, expires, owner, created, creator, visitor, signature };
+      .update(JSON.stringify(fields)).digest('hex');
+    return { id, name, expires, owner, created, creator, visitor, avatar, signature };
   }
 
   @SubscribeMessage('room-console')

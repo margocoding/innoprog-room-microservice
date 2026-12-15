@@ -208,6 +208,12 @@ describe('RoomGateway membership sync', () => {
       await gateway.handleJoinRoom(a, teacher);
       await gateway.handleJoinRoom(b, student);
       teacher.data = { roomAuth: { roomId: a.roomId, userId: '101', exp: Date.now()/1000 + 60 } };
+      const guest = createClient('visitor');
+      const info = { roomId: a.roomId, telegramId: 'i48321' };
+      await gateway.handleJoinRoom(info, guest);
+      expect(gateway.boardAccess(guest, info)).toMatchObject({ name: 'i48321', creator: false });
+      await gateway.handleEditMember(guest, { ...info, changeTelegramId: info.telegramId, username: 'Имя' });
+      expect(gateway.boardAccess(guest, info).name).toBe('Имя');
       const first = gateway.boardAccess(teacher, a);
       expect(first).toMatchObject({ owner: '101', creator: true, created: 1700000000000 });
       expect(first.id).toMatch(/^ide_[a-f0-9]{64}$/);
