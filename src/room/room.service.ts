@@ -438,6 +438,44 @@ export class RoomService {
     return latestLog?.code ?? null;
   }
 
+  async saveCodeVersion(roomId: string, revision: number, taskKey: string, language: Language, text: string) {
+    // Serialize the timer, history requests and simultaneous departures.
+    await this.prisma.$transaction(async tx => {
+      const room = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM rooms WHERE id = ${roomId}
+        AND "lessonRevision" = ${revision} AND "lessonKey" = ${taskKey} FOR UPDATE`;
+      if (!room.length) return;
+      const previous = await tx.roomCodeVersion.findFirst({
+        where: { roomId, taskKey }, orderBy: { id: 'desc' },
+        select: { code: true, language: true },
+      });
+      const code = Buffer.from(text);
+      if ((!previous && !text) ||
+          (previous?.language === language && code.equals(previous.code))) return;
+      await tx.roomCodeVersion.create({
+        data: { roomId, taskKey, language, code, lines: text.split('\n').length },
+      });
+    });
+  }
+
+  async listCodeVersions(roomId: string, taskKey: string, before?: bigint) {
+    const rows = await this.prisma.roomCodeVersion.findMany({
+      where: { roomId, taskKey, ...(before ? { id: { lt: before } } : {}) },
+      orderBy: { id: 'desc' }, take: 31,
+      select: { id: true, createdAt: true, language: true, lines: true },
+    });
+    return {
+      versions: rows.slice(0, 30).map(row => ({ ...row, id: String(row.id) })),
+      more: rows.length > 30,
+    };
+  }
+
+  async readCodeVersion(roomId: string, taskKey: string, id: bigint) {
+    const row = await this.prisma.roomCodeVersion.findFirst({
+      where: { id, roomId, taskKey }, select: { code: true },
+    });
+    return row ? Buffer.from(row.code).toString() : null;
+  }
+
   async saveRoomSnapshot(roomId: string, snapshot: string, revision = 0): Promise<void> {
     if (revision > 0) {
       await this.prisma.room.update({

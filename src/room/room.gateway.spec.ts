@@ -45,6 +45,9 @@ const createGateway = (room = createRoom()) => {
     startPresence: jest.fn().mockResolvedValue(false),
     getRoomSnapshot: jest.fn().mockResolvedValue(null),
     saveRoomSnapshot: jest.fn().mockResolvedValue(undefined),
+    saveCodeVersion: jest.fn().mockResolvedValue(undefined),
+    listCodeVersions: jest.fn().mockResolvedValue({ versions: [], more: false }),
+    readCodeVersion: jest.fn().mockResolvedValue('print(1)'),
     editRoom: jest.fn().mockResolvedValue(room),
     changeLanguage: jest.fn().mockResolvedValue({ ...room, language: 'js' }),
     completeRoom: jest.fn().mockResolvedValue({ success: true }),
@@ -73,6 +76,36 @@ describe('RoomGateway membership sync', () => {
   afterEach(() => {
     jest.clearAllTimers();
     jest.useRealTimers();
+  });
+
+  it('scopes version reads to the live member and lesson, including paged requests', async () => {
+    const {gateway, roomService} = createGateway(createRoom({lessonKey:'task-A', lessonRevision: 3}));
+    const client = createClient('joined');
+    const identity = { roomId:'room-1', telegramId:'i1', lessonRevision:3 };
+    await gateway.handleJoinRoom(identity, client);
+    expect(await gateway.codeVersions(createClient('other'), identity)).toEqual({ok:false});
+    expect(await gateway.codeVersions(client, {...identity, lessonRevision:2})).toEqual({ok:false});
+    expect(await gateway.codeVersions(client, {...identity, id:'oops'})).toEqual({ok:false});
+    expect(roomService.readCodeVersion).not.toHaveBeenCalled();
+    expect(roomService.listCodeVersions).not.toHaveBeenCalled();
+    expect(await gateway.codeVersions(client, {...identity, before:'77'})).toMatchObject({ok:true});
+    expect(roomService.listCodeVersions).toHaveBeenCalledWith('room-1','task-A',77n);
+    expect(await gateway.codeVersions(client, {...identity,id:'52'})).toEqual({ok:true, code:'print(1)'});
+    expect(roomService.readCodeVersion).toHaveBeenCalledWith('room-1','task-A',52n);
+    await gateway.handleDisconnect(client);
+    expect(await gateway.codeVersions(client, identity)).toEqual({ok:false});
+  });
+
+  it('archives the shared document every 30 seconds and skips unchanged intervals', async () => {
+    const {gateway, roomService} = createGateway();
+    const client = createClient('joined');
+    await gateway.handleJoinRoom({roomId:'room-1',telegramId:'i1'}, client);
+    await jest.advanceTimersByTimeAsync(29_999);
+    expect(roomService.saveCodeVersion).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(roomService.saveCodeVersion).toHaveBeenCalledWith('room-1',0,'free','py','');
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(roomService.saveCodeVersion).toHaveBeenCalledTimes(1);
   });
 
   it('binds only the platform profile to a live, signed membership and revokes its avatar on disconnect', async () => {

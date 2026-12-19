@@ -573,11 +573,13 @@ export class RoomGateway
         updatedUser: members[members.length - 1].telegramId,
       });
 
+      await this.checkpoint(room);
       const onlineMembers = room.members.filter((m) => m.online);
       if (onlineMembers.length === 0 && !this.switchingLessons.has(room.id)) {
         await this.flushRoomSnapshot(room.id, { force: true });
 
-        const roomIndex = this.activeRooms.findIndex((r) => r.id === room.id);
+        if (room.members.some(member => member.online)) continue;
+        const roomIndex = this.activeRooms.indexOf(room);
         if (roomIndex > -1) {
           this.activeRooms.splice(roomIndex, 1);
         }
@@ -625,6 +627,53 @@ export class RoomGateway
   private acceptsLessonRevision(roomId: string, revision?: number) {
     const current = this.activeRooms.find(room => room.id === roomId)?.lessonRevision ?? 0;
     return !this.switchingLessons.has(roomId) && (revision ?? 0) === current;
+  }
+
+  private readonly archivedVersions = new Map<string, string>();
+
+  private async archiveCode(room: Room) {
+    const doc = this.docs.get(room.id);
+    if (!doc) return;
+    const revision = room.lessonRevision ?? 0;
+    const language = room.language ?? Language.py;
+    const stamp = [revision, language, this.snapshotVersions.get(room.id) ?? 0].join(':');
+    if (this.archivedVersions.get(room.id) === stamp) return;
+    await this.roomService.saveCodeVersion(room.id, revision, room.lessonKey ?? 'free',
+      language, doc.getText('codemirror').toString());
+    if (this.docs.get(room.id) === doc) this.archivedVersions.set(room.id, stamp);
+  }
+
+  private async checkpoint(room: Room) {
+    try {
+      await this.archiveCode(room);
+    } catch (error) {
+      this.logger.warn('Could not archive code version for room ' + room.id);
+    }
+  }
+
+  @SubscribeMessage('code-versions')
+  async codeVersions(@ConnectedSocket() client: Socket, @MessageBody() data: {
+    roomId: string; telegramId: string; lessonRevision: number; before?: string; id?: string;
+  }) {
+    const room = this.activeRooms.find(item => item.id === data.roomId);
+    const allowed = () => this.isCurrentSocketMember(client, data.roomId, data.telegramId) &&
+      this.acceptsLessonRevision(data.roomId, data.lessonRevision);
+    if (!room || !allowed()) return { ok: false };
+    const key = room.lessonKey ?? 'free';
+    const cursor = data.id ?? data.before;
+    if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,18}$/.test(cursor) ||
+        BigInt(cursor) > BigInt('9223372036854775807'))) return { ok: false };
+    try {
+      if (data.id) {
+        const code = await this.roomService.readCodeVersion(room.id, key, BigInt(data.id));
+        return allowed() && code !== null ? { ok: true, code } : { ok: false };
+      }
+      if (!data.before) await this.archiveCode(room);
+      const page = await this.roomService.listCodeVersions(room.id, key, data.before ? BigInt(data.before) : undefined);
+      return allowed() ? { ok: true, ...page } : { ok: false };
+    } catch {
+      return { ok: false };
+    }
   }
 
   @SubscribeMessage('room-board')
@@ -790,6 +839,7 @@ export class RoomGateway
     try {
       old = await this.getOrCreateDoc(room.id);
       await this.snapshotFlushTasks.get(room.id);
+      await this.checkpoint(room);
       const outgoing = Buffer.from(Y.encodeStateAsUpdate(old)).toString('base64');
       const next = await this.roomService.switchLesson(
         room.id, room.teacher, data.revision, selection.key, selection.task, outgoing,
@@ -1641,6 +1691,7 @@ export class RoomGateway
     }
 
     const active = this.activeRooms.find(item => item.id === room.id);
+    if (active) await this.checkpoint(active);
     if (room.lessonRevision) {
       this.switchingLessons.add(room.id);
       try {
@@ -1757,6 +1808,7 @@ export class RoomGateway
   async beforeApplicationShutdown(signal?: string) {
     this.stopPresenceHeartbeat();
     await this.recordPresence(this.activeRooms.flatMap(room => room.members), true);
+    await Promise.all(this.activeRooms.map(room => this.checkpoint(room)));
     const roomIds = [...this.docs.keys()];
     if (roomIds.length === 0) {
       return;
@@ -1788,6 +1840,9 @@ export class RoomGateway
           room => room.completed ? [] : room.members.filter(member => member.online),
         );
         void this.recordPresence(members);
+        for (const room of this.activeRooms) {
+          if (!room.completed && !this.switchingLessons.has(room.id)) void this.checkpoint(room);
+        }
       }, 30_000);
       this.presenceHeartbeat.unref?.();
     }
@@ -1887,6 +1942,7 @@ export class RoomGateway
     this.snapshotDirtyRooms.delete(roomId);
     this.snapshotSavingRooms.delete(roomId);
     this.snapshotVersions.delete(roomId);
+    this.archivedVersions.delete(roomId);
     this.persistedSnapshotVersions.delete(roomId);
     this.snapshotFlushTasks.delete(roomId);
     for (const key of this.codeSyncRequests.keys()) {

@@ -48,6 +48,7 @@ model Room {
   lessonCodeInline        Boolean      @default(false)
   lessonDrafts            RoomLessonDraft[]
   lessonHistory           RoomLessonVisit[]
+  codeVersions            RoomCodeVersion[]
   presenceHistory         RoomPresence[]
   completedAt             DateTime?
   logs                    Log[]
@@ -138,4 +139,18 @@ model IdeSharedConsoleIntro {
   seenAt    DateTime @default(now())
 
   @@map("ide_shared_console_intro")
+}
+
+model RoomCodeVersion {
+  id        BigInt   @id @default(autoincrement())
+  roomId    String
+  taskKey   String
+  language  Language
+  code      Bytes
+  lines     Int
+  createdAt DateTime @default(now())
+  room      Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, taskKey, id(sort: Desc)], map: "room_code_versions_lookup")
+  @@map("room_code_versions")
 }
