@@ -15,6 +15,9 @@ enum Language {
   cpp
   sql
   dart
+  go
+  rust
+  php
   java
   html
 }
