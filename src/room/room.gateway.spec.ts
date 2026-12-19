@@ -1331,6 +1331,10 @@ describe('RoomGateway events', () => {
     });
     expect(member.lastSelection).toEqual({ line: 2, column: 3 });
     gateway.handleSelection(client, {
+      roomId: 'room-1', telegramId: 'student', line: 2, column: 4, editing: true,
+    });
+    expect(member.lastSelection).toEqual({ line: 2, column: 4, editing: true });
+    gateway.handleSelection(client, {
       roomId: 'room-1',
       telegramId: 'student',
       selectionStart: { line: 1, column: 0 },
@@ -1338,6 +1342,7 @@ describe('RoomGateway events', () => {
       selectedText: 'abc',
     });
     expect(member.lastSelection.selectedText).toBe('abc');
+    expect(member.lastSelection.editing).toBeUndefined();
     gateway.handleSelection(client, {
       roomId: 'room-1',
       telegramId: 'student',

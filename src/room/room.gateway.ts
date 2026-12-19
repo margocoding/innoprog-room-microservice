@@ -48,6 +48,7 @@ interface Member {
   online: boolean;
   lastCursorPosition?: [number, number];
   lastSelection?: {
+    editing?: boolean;
     line?: number;
     column?: number;
     selectionStart?: { line: number; column: number };
@@ -105,6 +106,7 @@ interface TaskScrollPayload {
 }
 
 interface SelectionPayload {
+  editing?: boolean;
   roomId: string;
   telegramId: string;
   line?: number;
@@ -1478,6 +1480,7 @@ export class RoomGateway
         (!data.selectionStart || !data.selectionEnd || !data.selectedText)
       ) {
         member.lastSelection = {
+          ...(data.editing === true ? { editing: true } : {}),
           line: data.line,
           column: data.column,
         };
