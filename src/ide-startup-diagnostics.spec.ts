@@ -99,3 +99,19 @@ describe('IDE startup diagnostics', () => {
     expect(service.render()).toContain('ide_startup_event_total{event="unhandled_rejection"} 1');
   });
 });
+
+it('separates debug timings and rejects extra data before logging', () => {
+  const service = new IdeStartupDiagnosticsService('debug');
+  const log = jest.spyOn(console, 'info').mockImplementation(() => {});
+  try {
+    const event = { event: 'startup', durationMs: 3050 };
+    for (const events of [[{ ...event, code: 'private' }], [event, event], validPayload.events]) {
+      expect(() => service.accept({ version: 1, events }, origin, host)).toThrow();
+    }
+    expect(log).not.toHaveBeenCalled();
+    service.accept({ version: 1, events: [event] }, origin, host);
+    expect(log).toHaveBeenCalledWith('ide_debug_timing', '{"startup":3050}');
+    expect(service.render()).toContain('ide_debug_over_3s_total{event="startup"} 1');
+    expect(service.render()).toContain('ide_debug_duration_ms_sum{event="startup"} 3050');
+  } finally { log.mockRestore(); }
+});

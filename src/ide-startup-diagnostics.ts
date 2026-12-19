@@ -20,7 +20,11 @@ const EVENT_NAMES = [
   'resource_download',
 ] as const;
 
-type StartupEventName = (typeof EVENT_NAMES)[number];
+const DEBUG_EVENTS = [
+  'ticket', 'socket', 'admission', 'sandbox', 'spawn', 'first_output',
+  'startup', 'retry', 'failed', 'busy', 'cancelled', 'finished', 'waiting', 'slow_command',
+] as const;
+type StartupEventName = (typeof EVENT_NAMES)[number] | (typeof DEBUG_EVENTS)[number];
 type StartupEvent = { event: StartupEventName; durationMs: number };
 const MAX_BODY_BYTES = 4096;
 const MAX_EVENTS = 24;
@@ -29,9 +33,15 @@ const RATE_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 120;
 
 export class IdeStartupDiagnosticsService {
+  constructor(private readonly scope: 'startup' | 'debug' = 'startup') {}
+
+  private get names(): readonly StartupEventName[] {
+    return this.scope === 'debug' ? DEBUG_EVENTS : EVENT_NAMES;
+  }
+
   private windowStartedAt = 0;
   private requestCount = 0;
-  private readonly counts = new Map<StartupEventName, { count: number; durationSum: number }>();
+  private readonly counts = new Map<StartupEventName, { count: number; durationSum: number; slow: number }>();
 
   accept(payload: unknown, origin: unknown, host: unknown, now = Date.now()): void {
     this.validateOrigin(origin, host);
@@ -47,9 +57,16 @@ export class IdeStartupDiagnosticsService {
     this.validatePayload(payload);
 
     const events = (payload as { events: StartupEvent[] }).events;
+    if (this.scope === 'debug') {
+      const timings = Object.fromEntries(events.map(({ event, durationMs }) => [event, durationMs]));
+      if (Object.keys(timings).length !== events.length) throw new Error('invalid_payload');
+      // Client observations only. Never log request metadata or the original body.
+      console.info('ide_debug_timing', JSON.stringify(timings));
+    }
     for (const event of events) {
-      const current = this.counts.get(event.event) ?? { count: 0, durationSum: 0 };
+      const current = this.counts.get(event.event) ?? { count: 0, durationSum: 0, slow: 0 };
       current.count += 1;
+      if (event.durationMs >= 3000) current.slow += 1;
       current.durationSum += event.durationMs;
       this.counts.set(event.event, current);
     }
@@ -59,16 +76,22 @@ export class IdeStartupDiagnosticsService {
     const lines: string[] = [];
     let wroteEventType = false;
     let wroteDurationType = false;
-    for (const event of EVENT_NAMES) {
+    for (const event of this.names) {
       const value = this.counts.get(event);
       if (!value) continue;
-      if (!wroteEventType) lines.push(`# TYPE ide_startup_event_total counter`);
+      if (!wroteEventType) lines.push(`# TYPE ide_${this.scope}_event_total counter`);
       wroteEventType = true;
-      lines.push(`ide_startup_event_total{event="${event}"} ${value.count}`);
-      if (!wroteDurationType) lines.push(`# TYPE ide_startup_duration_ms summary`);
+      lines.push(`ide_${this.scope}_event_total{event="${event}"} ${value.count}`);
+      if (!wroteDurationType) lines.push(`# TYPE ide_${this.scope}_duration_ms summary`);
       wroteDurationType = true;
-      lines.push(`ide_startup_duration_ms_count{event="${event}"} ${value.count}`);
-      lines.push(`ide_startup_duration_ms_sum{event="${event}"} ${value.durationSum}`);
+      lines.push(`ide_${this.scope}_duration_ms_count{event="${event}"} ${value.count}`);
+      lines.push(`ide_${this.scope}_duration_ms_sum{event="${event}"} ${value.durationSum}`);
+    }
+    if (this.scope === 'debug' && this.counts.size) {
+      lines.push('# TYPE ide_debug_over_3s_total counter');
+      for (const [event, value] of this.counts) {
+        lines.push(`ide_debug_over_3s_total{event="${event}"} ${value.slow}`);
+      }
     }
     return `${lines.join('\n')}\n`;
   }
@@ -126,7 +149,7 @@ export class IdeStartupDiagnosticsService {
       if (
         !this.hasExactKeys(event, ['durationMs', 'event']) ||
         typeof event.event !== 'string' ||
-        !EVENT_NAMES.includes(event.event as StartupEventName) ||
+        !this.names.includes(event.event as StartupEventName) ||
         typeof event.durationMs !== 'number' ||
         !Number.isFinite(event.durationMs) ||
         !Number.isInteger(event.durationMs) ||
@@ -145,3 +168,5 @@ export class IdeStartupDiagnosticsService {
 }
 
 export const ideStartupDiagnostics = new IdeStartupDiagnosticsService();
+
+export const ideDebugDiagnostics = new IdeStartupDiagnosticsService('debug');
