@@ -1611,3 +1611,28 @@ describe('RoomGateway events', () => {
     expect(invalid.roomService.saveRoomSnapshot).not.toHaveBeenCalled();
   });
 });
+
+it('one debugger host publishes frames, both members can step once per frame', async () => {
+  const { gateway } = createGateway();
+  const teacher = createClient('teacher'), student = createClient('student');
+  const identity = { roomId: 'room-1', telegramId: 'teacher-1' };
+  const pupil = { ...identity, telegramId: 'i1' };
+  await gateway.handleJoinRoom(identity, teacher);
+  await gateway.handleJoinRoom(pupil, student);
+  const value = { id:'a'.repeat(36), ready:false, running:true, prompt:null, source: 'abc', expanded: ['/0'], status: 'Строка 2', points: [2], output: '', error: '',
+    pause: { line: 2, variables: [['items', 'list (1)', [['[0]', '3']]]], stack: ['double'] } };
+  const frame = { ...identity, action: 'debug', value };
+  const read = () => gateway.handleSharedConsole(student, { ...pupil, action: 'read' });
+  expect(await gateway.handleSharedConsole(teacher, frame)).toEqual({ ok: true });
+  for (const [client, payload] of [[student, frame], [student, { ...frame, ...pupil }],
+    [teacher, { ...frame, revision: 1 }], [teacher, { ...frame, value: { ...value, points: [-1] } }]] as const) {
+    expect(await gateway.handleSharedConsole(client, payload)).toEqual({ ok: false });
+    expect(await read()).toMatchObject({ debug: value });
+  }
+  const command = { ...pupil, action:'debug-command', id:value.id, type:'next' };
+  expect(await gateway.handleSharedConsole(student, {...command,type:'eval'})).toEqual({ok:false});
+  expect(await gateway.handleSharedConsole(student, command)).toEqual({ok:true});
+  expect(await gateway.handleSharedConsole(teacher, {...command,...identity})).toEqual({ok:false});
+  await gateway.handleDisconnect(teacher);
+  expect(await read()).toMatchObject({ debug: null });
+});

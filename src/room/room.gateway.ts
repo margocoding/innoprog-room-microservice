@@ -1,3 +1,4 @@
+import { validDebugFrame, validDebugCommand } from './debug-frame';
 import { guestMascot } from './guest-mascot';
 import { RoomProfile, resolveRoomProfile, sameRoomProfile } from './room-profile';
 import { SharedConsole } from './shared-console';
@@ -245,6 +246,15 @@ export class RoomGateway
     process.env.ROOM_SNAPSHOT_ACK_TIMEOUT_MS ?? 10_000,
   );
   private readonly resourceBudget = new RoomResourceBudget();
+  private readonly debugFrames = new Map<string, { owner: string; revision: number; value: {id:string}; consumed?:boolean }>();
+
+  private clearDebug(roomId: string, owner?: string) {
+    const frame = this.debugFrames.get(roomId);
+    if (!frame || (owner && owner !== frame.owner)) return;
+    this.debugFrames.delete(roomId);
+    this.server.to(roomId).emit('room-console:debug', { roomId, revision: frame.revision, value: null });
+  }
+
   private readonly sharedConsoles = new Map<string, SharedConsole>();
   private readonly savingSharedConsole = new Set<string>();
   private readonly consoleEventRates = new Map<string, { started: number; count: number }>();
@@ -479,6 +489,7 @@ export class RoomGateway
     notifyUser: boolean,
   ) {
     this.sharedConsoles.get(roomId)?.leave(clientId);
+    this.clearDebug(roomId, clientId);
     this.forgetSocketMembership(clientId, roomId);
 
     const socket = this.getSocketById(clientId);
@@ -533,6 +544,7 @@ export class RoomGateway
       }
 
       this.sharedConsoles.get(room.id)?.leave(client.id);
+      this.clearDebug(room.id, client.id);
       const members = room.members.filter((m) => m.clientId === client.id);
       if (members.length === 0) {
         this.forgetSocketMembership(client.id, room.id);
@@ -758,6 +770,7 @@ export class RoomGateway
     if (data.action === 'read') {
       return {
         ok: true, enabled: room.sharedConsoleEnabled !== false, run: current?.read() ?? null,
+        debug: this.debugFrames.get(room.id)?.value ?? null,
         batchForm: current?.readBatchForm() ?? null,
       };
     }
@@ -771,6 +784,7 @@ export class RoomGateway
         if (!live || live.completed) return { ok: true };
         live.sharedConsoleEnabled = data.enabled;
         if (!data.enabled) this.sharedConsoles.get(room.id)?.disableSharing();
+        if (!data.enabled) this.clearDebug(room.id);
         send(room.id, 'toggle', data.enabled);
         return { ok: true };
       } catch {
@@ -781,6 +795,28 @@ export class RoomGateway
     }
 
     if (room.sharedConsoleEnabled === false) return { ok: false };
+    if (data.action === 'debug-command') {
+      const currentFrame = this.debugFrames.get(room.id);
+      if (!currentFrame || currentFrame.consumed || currentFrame.value.id !== data.id ||
+          !validDebugCommand(data.type, data.value)) return { ok:false };
+      currentFrame.consumed = true;
+      send(currentFrame.owner, 'debug-command', { id:data.id, type:data.type, value:data.value });
+      return { ok:true };
+    }
+    if (data.action === 'debug') {
+      const active = this.debugFrames.get(room.id);
+      if ((active && active.owner !== client.id) || this.switchingLessons.has(room.id) ||
+          (room.language && room.language !== 'py')) return { ok: false };
+      if (data.value === null) {
+        this.clearDebug(room.id, client.id);
+      } else {
+        if (!validDebugFrame(data.value)) return { ok: false };
+        const value = { ...(data.value as {id:string}), owner:client.id };
+        this.debugFrames.set(room.id, { owner: client.id, revision: room.lessonRevision ?? 0, value });
+        send(room.id, 'debug', value);
+      }
+      return { ok: true };
+    }
     if (data.action === 'start') {
       if (this.switchingLessons.has(room.id) || room.language === 'html' ||
           (data.mode === 'console' && room.language === 'sql')) return { ok: false };
@@ -868,6 +904,7 @@ export class RoomGateway
         this.lastPersistedSnapshots.delete(room.id);
         const live = this.activeRooms.find(item => item.id === room.id) ?? room;
         this.sharedConsoles.get(room.id)?.reset();
+        this.clearDebug(room.id);
         this.sharedConsoles.delete(room.id);
         live.lessonKey = next.lessonKey;
         live.lessonRevision = next.lessonRevision;
@@ -1318,7 +1355,10 @@ export class RoomGateway
         ...(room.lessonRevision !== undefined ? [room.lessonRevision] : []),
       );
       const live = this.activeRooms.find(item => item.id === room.id);
-      if (live && (live.lessonRevision ?? 0) === (updatedRoom.lessonRevision ?? 0)) live.language = updatedRoom.language;
+      if (live && (live.lessonRevision ?? 0) === (updatedRoom.lessonRevision ?? 0)) {
+        live.language = updatedRoom.language;
+        if (live.language !== 'py') this.clearDebug(room.id);
+      }
       this.server.to(room.id).emit('room-edited', fillDto(RoomRdo, updatedRoom));
       return;
     }
@@ -1925,6 +1965,7 @@ export class RoomGateway
 
   private cleanupRoomState(roomId: string): void {
     this.sharedConsoles.get(roomId)?.reset();
+    this.clearDebug(roomId);
     this.sharedConsoles.delete(roomId);
     const timer = this.timers.get(roomId);
     if (timer) {
