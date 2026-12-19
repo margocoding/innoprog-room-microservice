@@ -42,6 +42,7 @@ const createGateway = (room = createRoom()) => {
       students: [...room.students, telegramId],
     })),
     upsertRoomMember: jest.fn().mockResolvedValue(undefined),
+    startPresence: jest.fn().mockResolvedValue(false),
     getRoomSnapshot: jest.fn().mockResolvedValue(null),
     saveRoomSnapshot: jest.fn().mockResolvedValue(undefined),
     editRoom: jest.fn().mockResolvedValue(room),
@@ -1263,6 +1264,31 @@ describe('RoomGateway events', () => {
     } else {
       expect(student.broadcast.to).not.toHaveBeenCalled();
     }
+  });
+
+  it('shares completion settings only from a current signed teacher and replays them on join', async () => {
+    const { gateway, roomEmit } = createGateway();
+    const join = async (id: string, userId: string) => {
+      const client = createClient(id);
+      client.data = { roomAuth: { roomId: 'room-1', userId, exp: Date.now() / 1000 + 300 } };
+      await gateway.handleJoinRoom({ roomId: 'room-1', telegramId: userId }, client);
+      return client;
+    };
+    const owner = await join('owner', 'teacher-1');
+    expect(gateway.handleCompletionGet(owner)).toEqual({ ok: true, mode: 'personal' });
+    expect(gateway.handleCompletionSet(owner, { mode: 'wrong' })).toEqual({ ok: false });
+    expect(gateway.handleCompletionSet(owner, { mode: 'off' })).toEqual({ ok: true, mode: 'off' });
+    expect(roomEmit).toHaveBeenCalledWith('editorCompletion', { mode: 'off' });
+    const student = await join('student', 'student-1');
+    expect(student.emit).toHaveBeenCalledWith('editorCompletion', { mode: 'off' });
+    expect(gateway.handleCompletionSet(student, { mode: 'auto' })).toEqual({ ok: false });
+    expect(gateway.handleCompletionGet(student)).toEqual({ ok: true, mode: 'off' });
+    const replacement = await join('new', 'teacher-1');
+    expect(gateway.handleCompletionSet(owner, { mode: 'auto' })).toEqual({ ok: false });
+    expect(gateway.handleCompletionSet(replacement, { mode: 'manual' })).toEqual({ ok: true, mode: 'manual' });
+    replacement.data.roomAuth.exp = 0;
+    expect(gateway.handleCompletionSet(replacement, { mode: 'auto' })).toEqual({ ok: false });
+    expect(gateway.handleCompletionGet(createClient('unknown'))).toEqual({ ok: false });
   });
 
   it('lets only the current owner show a place, even with student cursors disabled', async () => {

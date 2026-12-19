@@ -59,7 +59,10 @@ interface Member {
   presence?: Promise<string | undefined>;
 }
 
+type CompletionMode = 'personal' | 'off' | 'manual' | 'auto';
+
 interface Room {
+  completionMode?: CompletionMode;
   id: string;
   createdAt?: Date;
   members: Member[];
@@ -1039,6 +1042,7 @@ export class RoomGateway
     });
 
 
+    client.emit('editorCompletion', { mode: activeRoom.completionMode ?? 'personal' });
     client.emit('code-edit-action', {
       update: Y.encodeStateAsUpdate(this.docs.get(room.id) ?? doc),
       lessonRevision: activeRoom.lessonRevision ?? 0,
@@ -1379,6 +1383,38 @@ export class RoomGateway
     client.broadcast.to(roomId).emit('task-scroll-action', {
       roomId, lessonRevision, taskId, progress,
     });
+  }
+
+  // These preferences belong to the live session, never to the saved code.
+  private completionRoom(client: Socket): Room | undefined {
+    const auth = client.data?.roomAuth;
+    if (!auth || !(auth.exp > Math.floor(Date.now() / 1000)) ||
+        !this.isCurrentSocketMember(client, auth.roomId, auth.userId)) return;
+    return this.activeRooms.find(room => room.id === auth.roomId);
+  }
+
+  @SubscribeMessage('editorCompletionGet')
+  handleCompletionGet(@ConnectedSocket() client: Socket) {
+    const room = this.completionRoom(client);
+    return room ? { ok: true, mode: room.completionMode ?? 'personal' } : { ok: false };
+  }
+
+  @SubscribeMessage('editorCompletionSet')
+  handleCompletionSet(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { mode?: unknown },
+  ) {
+    const room = this.completionRoom(client);
+    const mode = data?.mode;
+    if (!room || room.completed || room.teacher !== client.data.roomAuth.userId ||
+        (mode !== 'personal' && mode !== 'manual' && mode !== 'off' && mode !== 'auto')) {
+      return { ok: false };
+    }
+    if ((room.completionMode ?? 'personal') !== mode) {
+      room.completionMode = mode;
+      this.server.to(room.id).emit('editorCompletion', { mode });
+    }
+    return { ok: true, mode };
   }
 
   @SubscribeMessage('room-focus') handleRoomFocus(
