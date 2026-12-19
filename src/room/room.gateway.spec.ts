@@ -1612,13 +1612,14 @@ describe('RoomGateway events', () => {
   });
 });
 
-it('one debugger host publishes frames, both members can step once per frame', async () => {
+it.each(['py','cpp','java'])('one %s debugger host publishes frames, both members can step once per frame', async (language) => {
   const { gateway } = createGateway();
   const teacher = createClient('teacher'), student = createClient('student');
   const identity = { roomId: 'room-1', telegramId: 'teacher-1' };
   const pupil = { ...identity, telegramId: 'i1' };
   await gateway.handleJoinRoom(identity, teacher);
   await gateway.handleJoinRoom(pupil, student);
+  Object.assign(gateway.activeRooms[0], {language});
   const value = { id:'a'.repeat(36), ready:false, running:true, prompt:null, source: 'abc', expanded: ['/0'], status: 'Строка 2', points: [2], output: '', error: '',
     pause: { line: 2, variables: [['items', 'list (1)', [['[0]', '3']]]], stack: ['double'] } };
   const frame = { ...identity, action: 'debug', value };

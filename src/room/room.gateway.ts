@@ -806,7 +806,7 @@ export class RoomGateway
     if (data.action === 'debug') {
       const active = this.debugFrames.get(room.id);
       if ((active && active.owner !== client.id) || this.switchingLessons.has(room.id) ||
-          (room.language && room.language !== 'py')) return { ok: false };
+          (room.language && !['py','cpp','java'].includes(room.language))) return { ok: false };
       if (data.value === null) {
         this.clearDebug(room.id, client.id);
       } else {
@@ -1356,8 +1356,9 @@ export class RoomGateway
       );
       const live = this.activeRooms.find(item => item.id === room.id);
       if (live && (live.lessonRevision ?? 0) === (updatedRoom.lessonRevision ?? 0)) {
+        const changedLanguage = live.language !== updatedRoom.language;
         live.language = updatedRoom.language;
-        if (live.language !== 'py') this.clearDebug(room.id);
+        if (changedLanguage) this.clearDebug(room.id);
       }
       this.server.to(room.id).emit('room-edited', fillDto(RoomRdo, updatedRoom));
       return;
